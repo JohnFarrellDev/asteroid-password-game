@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Password Asteroids</title>
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      body {
+        background: #000;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        min-height: 100vh;
+        font-family: "Courier New", monospace;
+        overflow: hidden;
+      }
+
+      #gameContainer {
+        position: relative;
+      }
+
+      #gameCanvas {
+        border: 2px solid #333;
+        cursor: crosshair;
+      }
+
+      #ui {
+        position: absolute;
+        top: 20px;
+        left: 20px;
+        color: #0f0;
+        font-size: 18px;
+        text-shadow: 0 0 10px #0f0;
+      }
+
+      #password {
+        letter-spacing: 4px;
+        margin-bottom: 10px;
+      }
+
+      #password span {
+        color: #555;
+      }
+
+      #password span.typed {
+        color: #0f0;
+        text-shadow: 0 0 15px #0f0;
+      }
+
+      #message {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        color: #0f0;
+        font-size: 32px;
+        text-shadow: 0 0 20px #0f0;
+        text-align: center;
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.3s;
+      }
+
+      #message.visible {
+        opacity: 1;
+      }
+
+      #instructions {
+        position: absolute;
+        bottom: 20px;
+        left: 50%;
+        transform: translateX(-50%);
+        color: #666;
+        font-size: 14px;
+        text-align: center;
+      }
+
+      #gameCanvas {
+        cursor: none;
+      }
+
+      #restartBtn {
+        position: absolute;
+        top: 20px;
+        right: 20px;
+        background: transparent;
+        border: 1px solid #0f0;
+        color: #0f0;
+        padding: 8px 16px;
+        font-family: "Courier New", monospace;
+        cursor: pointer;
+        transition: all 0.2s;
+      }
+
+      #restartBtn:hover {
+        background: #0f0;
+        color: #000;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="gameContainer">
+      <canvas id="gameCanvas" width="900" height="700"></canvas>
+      <div id="ui">
+        <div>ENTER PASSWORD:</div>
+        <div id="password"></div>
+      </div>
+      <div id="message"></div>
+      <div id="instructions">
+        [WASD] Move &nbsp;&nbsp; [MOUSE] Aim &nbsp;&nbsp; [CLICK] Fire
+        &nbsp;&nbsp; Shoot the letters in order. No mistakes allowed.
+      </div>
+      <button id="restartBtn">RESTART</button>
+    </div>
+
+    <script>
+      const canvas = document.getElementById("gameCanvas");
+      const ctx = canvas.getContext("2d");
+      const passwordDisplay = document.getElementById("password");
+      const messageEl = document.getElementById("message");
+      const restartBtn = document.getElementById("restartBtn");
+
+      const TARGET_PASSWORD = "ASTEROID";
+      const LETTER_SPAWN_INTERVAL = 1000;
+      const LETTER_SPEED_MIN = 0.5;
+      const LETTER_SPEED_MAX = 1.5;
+      const BULLET_SPEED = 12;
+      const SHIP_SIZE = 20;
+
+      let letters = [];
+      let bullets = [];
+      let typedIndex = 0;
+      let shipAngle = 0;
+      let gameOver = false;
+      let gameWon = false;
+      let lastSpawnTime = 0;
+      let stars = [];
+
+      // Ship state
+      let shipX = canvas.width / 2;
+      let shipY = canvas.height / 2;
+      let shipVX = 0;
+      let shipVY = 0;
+      const SHIP_ACCELERATION = 0.4;
+      const SHIP_FRICTION = 0.98;
+      const SHIP_MAX_SPEED = 6;
+
+      // Input state
+      const keys = { w: false, a: false, s: false, d: false };
+
+      // Mouse position for aiming
+      let mouseX = canvas.width / 2;
+      let mouseY = canvas.height / 2;
+
+      // Generate starfield
+      for (let i = 0; i < 150; i++) {
+        stars.push({
+          x: Math.random() * canvas.width,
+          y: Math.random() * canvas.height,
+          size: Math.random() * 2,
+          brightness: Math.random(),
+        });
+      }
+
+      function init() {
+        letters = [];
+        bullets = [];
+        typedIndex = 0;
+        gameOver = false;
+        gameWon = false;
+        lastSpawnTime = 0;
+        shipX = canvas.width / 2;
+        shipY = canvas.height / 2;
+        shipVX = 0;
+        shipVY = 0;
+        updatePasswordDisplay();
+        hideMessage();
+      }
+
+      function updatePasswordDisplay() {
+        passwordDisplay.innerHTML = TARGET_PASSWORD.split("")
+          .map(
+            (char, i) =>
+              `<span class="${i < typedIndex ? "typed" : ""}">${char}</span>`,
+          )
+          .join("");
+      }
+
+      function showMessage(text, duration = 0) {
+        messageEl.textContent = text;
+        messageEl.classList.add("visible");
+        if (duration > 0) {
+          setTimeout(hideMessage, duration);
+        }
+      }
+
+      function hideMessage() {
+        messageEl.classList.remove("visible");
+      }
+
+      function spawnLetter() {
+        // Spawn letters from edges
+        const edge = Math.floor(Math.random() * 4);
+        let x, y, vx, vy;
+
+        // Pick a random letter - mix of needed and decoy letters
+        let char;
+        if (Math.random() < 0.4 && typedIndex < TARGET_PASSWORD.length) {
+          // 40% chance to spawn a needed letter
+          char =
+            TARGET_PASSWORD[
+              typedIndex +
+                Math.floor(
+                  Math.random() *
+                    Math.min(3, TARGET_PASSWORD.length - typedIndex),
+                )
+            ];
+        } else {
+          // Random letter
+          char = String.fromCharCode(65 + Math.floor(Math.random() * 26));
+        }
+
+        const speed =
+          LETTER_SPEED_MIN +
+          Math.random() * (LETTER_SPEED_MAX - LETTER_SPEED_MIN);
+
+        switch (edge) {
+          case 0: // Top
+            x = Math.random() * canvas.width;
+            y = -30;
+            vx = (Math.random() - 0.5) * speed;
+            vy = Math.random() * speed + 0.3;
+            break;
+          case 1: // Right
+            x = canvas.width + 30;
+            y = Math.random() * canvas.height;
+            vx = -(Math.random() * speed + 0.3);
+            vy = (Math.random() - 0.5) * speed;
+            break;
+          case 2: // Bottom
+            x = Math.random() * canvas.width;
+            y = canvas.height + 30;
+            vx = (Math.random() - 0.5) * speed;
+            vy = -(Math.random() * speed + 0.3);
+            break;
+          case 3: // Left
+            x = -30;
+            y = Math.random() * canvas.height;
+            vx = Math.random() * speed + 0.3;
+            vy = (Math.random() - 0.5) * speed;
+            break;
+        }
+
+        letters.push({
+          x,
+          y,
+          vx,
+          vy,
+          char,
+          rotation: Math.random() * Math.PI * 2,
+          rotationSpeed: (Math.random() - 0.5) * 0.05,
+          size: 30 + Math.random() * 15,
+        });
+      }
+
+      function drawStars() {
+        stars.forEach((star) => {
+          const flicker = 0.7 + Math.sin(Date.now() * 0.003 + star.x) * 0.3;
+          ctx.fillStyle = `rgba(255, 255, 255, ${star.brightness * flicker})`;
+          ctx.beginPath();
+          ctx.arc(star.x, star.y, star.size, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+
+      function drawShip() {
+        ctx.save();
+        ctx.translate(shipX, shipY);
+        ctx.rotate(shipAngle);
+
+        // Ship body
+        ctx.strokeStyle = "#0f0";
+        ctx.lineWidth = 2;
+        ctx.shadowColor = "#0f0";
+        ctx.shadowBlur = 10;
+
+        ctx.beginPath();
+        ctx.moveTo(SHIP_SIZE, 0);
+        ctx.lineTo(-SHIP_SIZE / 2, -SHIP_SIZE / 2);
+        ctx.lineTo(-SHIP_SIZE / 3, 0);
+        ctx.lineTo(-SHIP_SIZE / 2, SHIP_SIZE / 2);
+        ctx.closePath();
+        ctx.stroke();
+
+        // Draw thruster flame when moving
+        if (keys.w || keys.a || keys.s || keys.d) {
+          ctx.strokeStyle = "#f80";
+          ctx.shadowColor = "#f80";
+          ctx.beginPath();
+          ctx.moveTo(-SHIP_SIZE / 3, -SHIP_SIZE / 4);
+          ctx.lineTo(-SHIP_SIZE - Math.random() * 10, 0);
+          ctx.lineTo(-SHIP_SIZE / 3, SHIP_SIZE / 4);
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      }
+
+      function drawLetters() {
+        letters.forEach((letter) => {
+          ctx.save();
+          ctx.translate(letter.x, letter.y);
+          ctx.rotate(letter.rotation);
+
+          // Determine if this is the next needed letter
+          const isNeeded = letter.char === TARGET_PASSWORD[typedIndex];
+
+          ctx.font = `bold ${letter.size}px 'Courier New', monospace`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+
+          // Glow effect
+          ctx.shadowColor = isNeeded ? "#0ff" : "#888";
+          ctx.shadowBlur = isNeeded ? 20 : 5;
+          ctx.strokeStyle = isNeeded ? "#0ff" : "#666";
+          ctx.lineWidth = 2;
+          ctx.strokeText(letter.char, 0, 0);
+
+          ctx.fillStyle = isNeeded ? "#0ff" : "#444";
+          ctx.fillText(letter.char, 0, 0);
+
+          ctx.restore();
+        });
+      }
+
+      function drawBullets() {
+        ctx.fillStyle = "#0f0";
+        ctx.shadowColor = "#0f0";
+        ctx.shadowBlur = 10;
+
+        bullets.forEach((bullet) => {
+          ctx.beginPath();
+          ctx.arc(bullet.x, bullet.y, 3, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+
+      function update(timestamp) {
+        if (gameOver || gameWon) return;
+
+        // Ship movement
+        if (keys.w) shipVY -= SHIP_ACCELERATION;
+        if (keys.s) shipVY += SHIP_ACCELERATION;
+        if (keys.a) shipVX -= SHIP_ACCELERATION;
+        if (keys.d) shipVX += SHIP_ACCELERATION;
+
+        // Apply friction
+        shipVX *= SHIP_FRICTION;
+        shipVY *= SHIP_FRICTION;
+
+        // Limit speed
+        const speed = Math.sqrt(shipVX * shipVX + shipVY * shipVY);
+        if (speed > SHIP_MAX_SPEED) {
+          shipVX = (shipVX / speed) * SHIP_MAX_SPEED;
+          shipVY = (shipVY / speed) * SHIP_MAX_SPEED;
+        }
+
+        // Update position
+        shipX += shipVX;
+        shipY += shipVY;
+
+        // Wrap around screen edges
+        if (shipX < 0) shipX = canvas.width;
+        if (shipX > canvas.width) shipX = 0;
+        if (shipY < 0) shipY = canvas.height;
+        if (shipY > canvas.height) shipY = 0;
+
+        // Update ship angle to face mouse
+        shipAngle = Math.atan2(mouseY - shipY, mouseX - shipX);
+
+        // Spawn new letters
+        if (timestamp - lastSpawnTime > LETTER_SPAWN_INTERVAL) {
+          spawnLetter();
+          lastSpawnTime = timestamp;
+        }
+
+        // Update letters
+        letters.forEach((letter) => {
+          letter.x += letter.vx;
+          letter.y += letter.vy;
+          letter.rotation += letter.rotationSpeed;
+        });
+
+        // Remove off-screen letters
+        letters = letters.filter(
+          (letter) =>
+            letter.x > -50 &&
+            letter.x < canvas.width + 50 &&
+            letter.y > -50 &&
+            letter.y < canvas.height + 50,
+        );
+
+        // Update bullets
+        bullets.forEach((bullet) => {
+          bullet.x += bullet.vx;
+          bullet.y += bullet.vy;
+        });
+
+        // Remove off-screen bullets
+        bullets = bullets.filter(
+          (bullet) =>
+            bullet.x > 0 &&
+            bullet.x < canvas.width &&
+            bullet.y > 0 &&
+            bullet.y < canvas.height,
+        );
+
+        // Check bullet-letter collisions
+        for (let i = bullets.length - 1; i >= 0; i--) {
+          const bullet = bullets[i];
+          for (let j = letters.length - 1; j >= 0; j--) {
+            const letter = letters[j];
+            const dx = bullet.x - letter.x;
+            const dy = bullet.y - letter.y;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+
+            if (dist < letter.size / 2 + 5) {
+              // Hit!
+              bullets.splice(i, 1);
+              letters.splice(j, 1);
+
+              if (letter.char === TARGET_PASSWORD[typedIndex]) {
+                // Correct letter!
+                typedIndex++;
+                updatePasswordDisplay();
+
+                if (typedIndex === TARGET_PASSWORD.length) {
+                  gameWon = true;
+                  showMessage("ACCESS GRANTED");
+                }
+              } else {
+                // Wrong letter!
+                gameOver = true;
+                showMessage("ACCESS DENIED\n\nClick RESTART to try again");
+              }
+              break;
+            }
+          }
+        }
+      }
+
+      function draw() {
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        drawStars();
+        drawLetters();
+        drawBullets();
+        drawShip();
+
+        // Draw crosshair at current aim
+        ctx.strokeStyle = "rgba(0, 255, 0, 0.3)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(shipX, shipY);
+        ctx.lineTo(
+          shipX + Math.cos(shipAngle) * 1000,
+          shipY + Math.sin(shipAngle) * 1000,
+        );
+        ctx.stroke();
+
+        // Draw crosshair at mouse position
+        ctx.strokeStyle = "rgba(0, 255, 0, 0.5)";
+        ctx.beginPath();
+        ctx.arc(mouseX, mouseY, 10, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(mouseX - 15, mouseY);
+        ctx.lineTo(mouseX + 15, mouseY);
+        ctx.moveTo(mouseX, mouseY - 15);
+        ctx.lineTo(mouseX, mouseY + 15);
+        ctx.stroke();
+      }
+
+      function gameLoop(timestamp) {
+        update(timestamp);
+        draw();
+        requestAnimationFrame(gameLoop);
+      }
+
+      // Mouse tracking
+      canvas.addEventListener("mousemove", (e) => {
+        const rect = canvas.getBoundingClientRect();
+        mouseX = e.clientX - rect.left;
+        mouseY = e.clientY - rect.top;
+      });
+
+      // Shooting
+      canvas.addEventListener("click", (e) => {
+        if (gameOver || gameWon) return;
+
+        const angle = Math.atan2(mouseY - shipY, mouseX - shipX);
+
+        bullets.push({
+          x: shipX + Math.cos(angle) * SHIP_SIZE,
+          y: shipY + Math.sin(angle) * SHIP_SIZE,
+          vx: Math.cos(angle) * BULLET_SPEED,
+          vy: Math.sin(angle) * BULLET_SPEED,
+        });
+      });
+
+      // Keyboard controls
+      document.addEventListener("keydown", (e) => {
+        const key = e.key.toLowerCase();
+        if (key in keys) {
+          keys[key] = true;
+          e.preventDefault();
+        }
+      });
+
+      document.addEventListener("keyup", (e) => {
+        const key = e.key.toLowerCase();
+        if (key in keys) {
+          keys[key] = false;
+        }
+      });
+
+      restartBtn.addEventListener("click", init);
+
+      // Start game
+      init();
+      requestAnimationFrame(gameLoop);
+    </script>
+  </body>
+</html>
